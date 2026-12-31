@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     linkedin_client_secret: str = Field(default="")
     linkedin_redirect_uri: str = Field(default="")
     linkedin_organization_id: str = Field(default="")
-    linkedin_api_version: str = Field(default="202501")
+    linkedin_api_version: str = Field(default="202611")
     linkedin_token_encryption_key: str = Field(default="")
 
     # Private NGO Document Storage (Cloudflare R2 / S3-compatible; disabled until configured)

@@ -24,9 +24,10 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_roles
 from app.automation.linkedin_client import LinkedInAPIError, LinkedInPostsClient
 from app.automation.linkedin_sync import ingest_linkedin_posts
+from app.automation.locks import acquire_distributed_lock, release_distributed_lock
 from app.core.config import get_settings
 from app.core.database import get_db, utcnow
-from app.models.automation import AdminUser
+from app.models.automation import AdminUser, AutomationLog
 from app.models.enums import AdminRole, LogLevel
 from app.models.linkedin import LinkedInConnection, LinkedInIngestedPost
 from app.services.audit_service import log_admin_action
@@ -461,38 +462,80 @@ def linkedin_manual_sync(
             detail=str(exc),
         ) from exc
 
+    lock_handle = acquire_distributed_lock(f"linkedin:sync:{conn.id}", ttl_seconds=300)
+    if lock_handle is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A LinkedIn sync is already running for this Company Page.",
+        )
+
     try:
-        posts = posts_client.list_organization_posts(
-            organization_urn=conn.organization_urn,
-            access_token=access_token,
-            count=count,
-        )
-    except LinkedInAPIError as exc:
-        conn.last_sync_at = utcnow()
-        conn.last_error = str(exc)
-        if exc.status_code == 401:
-            conn.status = "token_expired"
-            http_code = status.HTTP_401_UNAUTHORIZED
-        elif exc.status_code == 403:
-            conn.status = "error"
-            http_code = status.HTTP_403_FORBIDDEN
-        elif exc.status_code == 429:
-            http_code = status.HTTP_429_TOO_MANY_REQUESTS
-        else:
-            http_code = status.HTTP_502_BAD_GATEWAY
+        try:
+            posts = posts_client.list_organization_posts(
+                organization_urn=conn.organization_urn,
+                access_token=access_token,
+                count=count,
+            )
+        except LinkedInAPIError as exc:
+            conn.last_sync_at = utcnow()
+            conn.last_error = str(exc)
+            if exc.status_code == 401:
+                conn.status = "token_expired"
+                http_code = status.HTTP_401_UNAUTHORIZED
+            elif exc.status_code == 403:
+                conn.status = "error"
+                http_code = status.HTTP_403_FORBIDDEN
+            elif exc.status_code == 429:
+                http_code = status.HTTP_429_TOO_MANY_REQUESTS
+            else:
+                http_code = status.HTTP_502_BAD_GATEWAY
 
-        log_admin_action(
-            db,
-            event_type="linkedin_sync_failed",
-            message=f"LinkedIn manual sync failed ({exc.error_category}).",
-            admin_id=admin.id,
-            level=LogLevel.ERROR.value,
-        )
-        db.commit()
-        raise HTTPException(status_code=http_code, detail=str(exc)) from exc
+            log_admin_action(
+                db,
+                event_type="linkedin_sync_failed",
+                message=f"LinkedIn manual sync failed ({exc.error_category}).",
+                admin_id=admin.id,
+                level=LogLevel.ERROR.value,
+            )
+            db.commit()
+            raise HTTPException(status_code=http_code, detail=str(exc)) from exc
 
-    summary = ingest_linkedin_posts(db, connection=conn, posts=posts)
-    return LinkedInSyncResponse(**summary)
+        summary = ingest_linkedin_posts(db, connection=conn, posts=posts)
+        return LinkedInSyncResponse(**summary)
+    finally:
+        release_distributed_lock(lock_handle)
+
+
+@router.get("/history")
+def linkedin_sync_history(
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_roles(*READ_ROLES)),
+) -> list[dict[str, object]]:
+    """Return persisted LinkedIn connection and sync history entries."""
+    events = (
+        "linkedin_sync_completed",
+        "linkedin_sync_failed",
+        "linkedin_connected",
+        "linkedin_disconnected",
+    )
+    rows = db.scalars(
+        select(AutomationLog)
+        .where(AutomationLog.event_type.in_(events))
+        .order_by(AutomationLog.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "level": r.level,
+            "event_type": r.event_type,
+            "message": r.message,
+            "details": r.details,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
 
 
 @router.get("/posts", response_model=list[LinkedInIngestedPostRead])

@@ -196,6 +196,15 @@ export interface LinkedInIngestedPost {
   created_at: string;
 }
 
+export interface LinkedInSyncHistoryItem {
+  id: string;
+  level: string;
+  event_type: string;
+  message: string;
+  details: Record<string, number | string> | null;
+  created_at: string;
+}
+
 export interface AdminApiResult<T> {
   data: T | null;
   error: string | null;
@@ -354,4 +363,6 @@ export const adminApi = {
     }),
   linkedinPosts: (limit = 30) =>
     adminFetch<LinkedInIngestedPost[]>(`/admin/linkedin/posts?limit=${limit}`),
+  linkedinHistory: (limit = 20) =>
+    adminFetch<LinkedInSyncHistoryItem[]>(`/admin/linkedin/history?limit=${limit}`),
 };

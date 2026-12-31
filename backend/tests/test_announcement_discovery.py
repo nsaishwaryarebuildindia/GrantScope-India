@@ -11,7 +11,7 @@ from app.seed_sources import VERIFIED_OFFICIAL_SOURCES
 
 
 def test_seed_sources_classify_all_13_sources_safely() -> None:
-    assert len(VERIFIED_OFFICIAL_SOURCES) == 13
+    assert len(VERIFIED_OFFICIAL_SOURCES) == 16
     urls = [s["source_url"] for s in VERIFIED_OFFICIAL_SOURCES]
     assert len(urls) == len(set(urls))  # No duplicates
 

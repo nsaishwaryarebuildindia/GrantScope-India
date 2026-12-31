@@ -17,6 +17,7 @@ import {
   type AdminUser,
   type LinkedInIngestedPost,
   type LinkedInStatusResponse,
+  type LinkedInSyncHistoryItem,
 } from "@/lib/admin-api";
 import { formatDateTime } from "@/lib/format";
 
@@ -56,6 +57,7 @@ function LinkedInContent({ user }: { user: AdminUser }) {
 
   const [statusData, setStatusData] = useState<LinkedInStatusResponse | null>(null);
   const [posts, setPosts] = useState<LinkedInIngestedPost[]>([]);
+  const [history, setHistory] = useState<LinkedInSyncHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -68,9 +70,10 @@ function LinkedInContent({ user }: { user: AdminUser }) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    const [sRes, pRes] = await Promise.all([
+    const [sRes, pRes, hRes] = await Promise.all([
       adminApi.linkedinStatus(),
       adminApi.linkedinPosts(30),
+      adminApi.linkedinHistory(20),
     ]);
     setLoading(false);
     if (sRes.data) {
@@ -80,6 +83,9 @@ function LinkedInContent({ user }: { user: AdminUser }) {
     }
     if (pRes.data) {
       setPosts(pRes.data);
+    }
+    if (hRes.data) {
+      setHistory(hRes.data);
     }
   }, []);
 
@@ -416,6 +422,46 @@ function LinkedInContent({ user }: { user: AdminUser }) {
               </tbody>
             </table>
           </div>
+        )}
+      </section>
+
+      {/* Sync History */}
+      <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+        <div>
+          <h2 className="text-sm font-bold text-navy-900">
+            Sync &amp; Connection History ({history.length})
+          </h2>
+          <p className="text-xs text-slate-500">
+            Persisted audit entries for connections, disconnections, successful syncs, and failures.
+          </p>
+        </div>
+
+        {history.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-200 bg-surface-muted/50 p-6 text-center text-xs text-slate-600">
+            No sync history recorded yet.
+          </div>
+        ) : (
+          <ul className="divide-y divide-slate-100 text-xs">
+            {history.map((item) => (
+              <li key={item.id} className="py-3 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-navy-900">
+                    {item.event_type.replace(/_/g, " ")}
+                  </span>
+                  <span className="text-slate-500">{formatDateTime(item.created_at)}</span>
+                </div>
+                <p className="text-slate-700">{item.message}</p>
+                {item.details && typeof item.details.received === "number" && (
+                  <p className="text-[11px] text-slate-500">
+                    Checked: {item.details.received} · Staged: {item.details.staged ?? 0} ·
+                    Duplicates: {item.details.duplicate ?? 0} · Non-funding:{" "}
+                    {item.details.non_funding_skipped ?? 0} · Failed:{" "}
+                    {item.details.failed ?? 0}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </section>
     </div>
