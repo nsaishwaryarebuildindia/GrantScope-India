@@ -69,6 +69,19 @@ def test_ngo_register_profile_matching_saved_applications_and_notifications(
     )
     assert prof.status_code == 200
 
+    # Verify email before accessing funding workspace endpoints.
+    from app.api.v1.ngo import _create_email_verification_token
+    from app.models.ngo import NGOUser
+    ngo_user = db_session.query(NGOUser).filter(NGOUser.email == "ngo@example.org").first()
+    assert ngo_user is not None
+    assert (
+        client.post(
+            "/api/v1/ngo/verify-email",
+            json={"token": _create_email_verification_token(ngo_user)},
+        ).status_code
+        == 200
+    )
+
     recs = client.get("/api/v1/ngo/recommendations")
     assert recs.status_code == 200
     assert len(recs.json()) == 1

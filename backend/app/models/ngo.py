@@ -31,6 +31,18 @@ class NGOUser(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     hashed_password: Mapped[str] = mapped_column(Text, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_email_verified: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    notify_funding_alerts: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    notify_application_updates: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     profile: Mapped["NGOProfile | None"] = relationship(
@@ -40,6 +52,9 @@ class NGOUser(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="user", cascade="all, delete-orphan"
     )
     applications: Mapped[list["OpportunityApplication"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    documents: Mapped[list["NGODocument"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -135,3 +150,40 @@ class Notification(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     delivered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
+
+
+class NGODocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Private NGO registration certificate metadata (12A, 80G, CSR-1, FCRA)."""
+
+    __tablename__ = "ngo_documents"
+    __table_args__ = (
+        UniqueConstraint("ngo_user_id", "document_type", name="uq_ngo_document_type"),
+    )
+
+    ngo_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("ngo_users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    document_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    object_key: Mapped[str] = mapped_column(String(500), unique=True, nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256_checksum: Mapped[str] = mapped_column(String(64), nullable=False)
+    security_scan_status: Mapped[str] = mapped_column(
+        String(30), default="unscanned", server_default="unscanned", nullable=False
+    )
+    verification_status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending", nullable=False
+    )
+    verified_by_admin_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("admin_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    user: Mapped["NGOUser"] = relationship(back_populates="documents")

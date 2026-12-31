@@ -13,15 +13,24 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.automation.deadline import sweep_expired_opportunities
+from app.automation.locks import (
+    acquire_distributed_lock,
+    is_lock_held,
+    release_distributed_lock,
+)
 from app.automation.runner import run_source_check
 from app.core.config import get_settings
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, utcnow
+from app.models.automation import AutomationLog, ExtractionJob
+from app.models.enums import ExtractionJobStatus, LogLevel
 from app.models.source import SourceRegistry
 
 logger = logging.getLogger(__name__)
 
 _lock_guard = threading.Lock()
 _active_source_locks: set[UUID] = set()
+_SOURCE_LOCK_TTL_SECONDS = 300
+_CYCLE_LOCK_TTL_SECONDS = 300
 
 
 def acquire_source_lock(source_id: UUID) -> bool:
@@ -40,7 +49,9 @@ def release_source_lock(source_id: UUID) -> None:
 
 def is_source_locked(source_id: UUID) -> bool:
     with _lock_guard:
-        return source_id in _active_source_locks
+        if source_id in _active_source_locks:
+            return True
+    return is_lock_held(f"source:{source_id}")
 
 
 def is_source_due(source: SourceRegistry, now: datetime | None = None) -> bool:
@@ -57,8 +68,64 @@ def is_source_due(source: SourceRegistry, now: datetime | None = None) -> bool:
     return (ref - last) >= interval
 
 
+def recover_stale_running_jobs(
+    db: Session,
+    *,
+    stale_after_minutes: int = 30,
+    now: datetime | None = None,
+) -> dict[str, object]:
+    """Recover ExtractionJob rows stuck in 'processing' after a crash or termination.
+
+    Preserves existing job history (`attempts` untouched) and logs every recovery.
+    Idempotent: subsequent runs find zero already-recovered jobs.
+    """
+    ref = now or utcnow()
+    cutoff = ref - timedelta(minutes=max(1, int(stale_after_minutes)))
+    stale_jobs = db.scalars(
+        select(ExtractionJob).where(
+            ExtractionJob.status == ExtractionJobStatus.PROCESSING.value,
+            ExtractionJob.started_at.is_not(None),
+            ExtractionJob.started_at < cutoff,
+        )
+    ).all()
+
+    recovered_ids: list[str] = []
+    for job in stale_jobs:
+        job.status = ExtractionJobStatus.FAILED.value
+        job.completed_at = ref
+        job.error_message = (
+            f"Recovered stale processing job (started {job.started_at.isoformat()}, "
+            f"threshold {stale_after_minutes}m)."
+        )
+        recovered_ids.append(str(job.id))
+        db.add(
+            AutomationLog(
+                module_name="scheduler_recovery",
+                level=LogLevel.WARNING.value,
+                event_type="stale_job_recovered",
+                message=f"Recovered stale processing job {job.id} for {job.target_url}.",
+                job_id=job.id,
+                opportunity_id=job.opportunity_id,
+                details={
+                    "previous_status": ExtractionJobStatus.PROCESSING.value,
+                    "new_status": ExtractionJobStatus.FAILED.value,
+                    "attempts": job.attempts,
+                    "stale_after_minutes": stale_after_minutes,
+                },
+            )
+        )
+
+    if recovered_ids:
+        db.commit()
+
+    return {
+        "recovered_count": len(recovered_ids),
+        "recovered_job_ids": recovered_ids,
+    }
+
+
 def run_due_sources_once(db: Session, *, now: datetime | None = None) -> dict[str, object]:
-    """Check all active sources whose monitoring interval has elapsed, skipping locked sources."""
+    """Check all active sources whose monitoring interval has elapsed, using distributed locks."""
     ref = now or datetime.now(timezone.utc)
     sources = db.scalars(
         select(SourceRegistry).where(SourceRegistry.is_active.is_(True))
@@ -72,7 +139,10 @@ def run_due_sources_once(db: Session, *, now: datetime | None = None) -> dict[st
         if not is_source_due(source, ref):
             not_due += 1
             continue
-        if not acquire_source_lock(source.id):
+        handle = acquire_distributed_lock(f"source:{source.id}", ttl_seconds=_SOURCE_LOCK_TTL_SECONDS)
+        if handle is None or not acquire_source_lock(source.id):
+            if handle is not None:
+                release_distributed_lock(handle)
             skipped_locked.append(str(source.id))
             continue
         try:
@@ -80,6 +150,7 @@ def run_due_sources_once(db: Session, *, now: datetime | None = None) -> dict[st
             checked.append(str(source.id))
         finally:
             release_source_lock(source.id)
+            release_distributed_lock(handle)
 
     return {
         "checked_count": len(checked),
@@ -103,17 +174,36 @@ def run_expiry_sweep_safe(db: Session) -> dict[str, object]:
 
 
 def run_scheduler_cycle(db: Session, *, now: datetime | None = None) -> dict[str, object]:
-    """Execute one scheduler cycle: expiry sweep followed by due source checks."""
-    expiry_summary = run_expiry_sweep_safe(db)
+    """Execute one distributed-locked scheduler cycle: stale recovery, expiry sweep, due checks."""
+    cycle_handle = acquire_distributed_lock("scheduler:cycle", ttl_seconds=_CYCLE_LOCK_TTL_SECONDS)
+    if cycle_handle is None:
+        return {
+            "skipped_lock_busy": True,
+            "recovered_count": 0,
+            "checked_count": 0,
+        }
+
     try:
-        source_summary = run_due_sources_once(db, now=now)
-    except Exception as exc:
-        logger.error("Due source monitoring failed: %s", type(exc).__name__)
-        source_summary = {"checked_count": 0, "error": type(exc).__name__}
-    return {
-        "expiry_sweep": expiry_summary,
-        **source_summary,
-    }
+        try:
+            recovery_summary = recover_stale_running_jobs(db, now=now)
+        except Exception as exc:
+            logger.error("Stale job recovery failed: %s", type(exc).__name__)
+            recovery_summary = {"recovered_count": 0, "error": type(exc).__name__}
+
+        expiry_summary = run_expiry_sweep_safe(db)
+        try:
+            source_summary = run_due_sources_once(db, now=now)
+        except Exception as exc:
+            logger.error("Due source monitoring failed: %s", type(exc).__name__)
+            source_summary = {"checked_count": 0, "error": type(exc).__name__}
+        return {
+            "skipped_lock_busy": False,
+            "stale_recovery": recovery_summary,
+            "expiry_sweep": expiry_summary,
+            **source_summary,
+        }
+    finally:
+        release_distributed_lock(cycle_handle)
 
 
 class SourceScheduler:

@@ -22,6 +22,15 @@ export default function ContactPage() {
             existing announcement. Submissions are stored securely for our team
             to review.
           </p>
+          <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-700">
+            Official support email:{" "}
+            <a
+              href="mailto:contact.rebuildindia@gmail.com"
+              className="font-semibold text-teal-700 hover:underline"
+            >
+              contact.rebuildindia@gmail.com
+            </a>
+          </p>
 
           <div className="mt-6">
             <ContactForm />

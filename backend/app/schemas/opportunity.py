@@ -57,6 +57,7 @@ class OpportunityDetail(OpportunitySummary):
     announcement_date: date | None = None
     official_application_url: str | None = None
     original_source_url: str
+    financial_year: str | None = None
     ai_extraction_confidence: Decimal | None = None
     admin_approval_status: str
     created_at: datetime

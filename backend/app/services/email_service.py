@@ -114,6 +114,29 @@ def send_ngo_welcome_email(to_email: str, full_name: str, organisation_name: str
     return send_email(to_email=to_email, subject=subject, html_body=html_body, text_body=text_body)
 
 
+def send_email_verification_email(
+    to_email: str,
+    full_name: str,
+    verify_url: str,
+) -> EmailSendResult:
+    safe_name = html.escape(full_name)
+    safe_url = html.escape(verify_url, quote=True)
+    subject = "Verify your GrantScope India email address"
+    html_body = (
+        f"<p>Hello {safe_name},</p>"
+        "<p>Please verify your email address to activate funding opportunity alerts on GrantScope India.</p>"
+        f'<p><a href="{safe_url}">Verify Email Address</a></p>'
+        "<p>This link expires in 24 hours. If you did not create this account, you can ignore this email.</p>"
+    )
+    text_body = (
+        f"Hello {full_name},\n\n"
+        "Please verify your email address to activate funding opportunity alerts on GrantScope India.\n"
+        f"Verify link: {verify_url}\n"
+        "This link expires in 24 hours."
+    )
+    return send_email(to_email=to_email, subject=subject, html_body=html_body, text_body=text_body)
+
+
 def send_password_reset_email(to_email: str, reset_url: str) -> EmailSendResult:
     safe_url = html.escape(reset_url, quote=True)
     subject = "Reset your GrantScope India password"

@@ -10,6 +10,7 @@ from app.models.automation import (
 from app.models.contact import ContactSubmission
 from app.models.linkedin import LinkedInConnection, LinkedInIngestedPost
 from app.models.ngo import (
+    NGODocument,
     NGOProfile,
     NGOUser,
     Notification,
@@ -34,6 +35,7 @@ __all__ = [
     "NewsletterSubscriber",
     "NGOUser",
     "NGOProfile",
+    "NGODocument",
     "SavedOpportunity",
     "OpportunityApplication",
     "Notification",

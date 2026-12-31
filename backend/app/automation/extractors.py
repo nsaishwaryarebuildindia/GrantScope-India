@@ -21,11 +21,23 @@ RELEVANT_PDF_KEYWORDS = (
     "notice",
     "circular",
     "rfp",
+    "rfq",
+    "eoi",
+    "expression",
+    "nit",
+    "bid",
+    "procurement",
+    "application",
     "guideline",
+    "guidline",
+    "yojana",
     "funding",
     "fellowship",
     "subsidy",
     "extension",
+    "advertisement",
+    "notification",
+    "csr",
 )
 IGNORED_PDF_KEYWORDS = (
     "cyber_security",
@@ -43,12 +55,19 @@ def select_relevant_pdf_links(
     pdf_links: list[str],
     *,
     max_pdfs: int = 2,
+    pdf_labels: dict[str, str] | None = None,
 ) -> list[str]:
-    """Return up to max_pdfs same-domain PDF links relevant to funding/announcements."""
+    """Return up to max_pdfs same-domain PDF links relevant to funding/announcements.
+
+    Checks both the PDF URL and its anchor label text (when provided) so legacy
+    portals with opaque filenames (e.g., `doc1234.pdf` labelled "Tender Notice")
+    are discovered accurately.
+    """
     base_host = (urlparse(base_url).hostname or "").lower().removeprefix("www.")
     if not base_host or max_pdfs <= 0:
         return []
 
+    label_map = pdf_labels or {}
     selected: list[str] = []
     seen: set[str] = set()
     for link in pdf_links:
@@ -58,10 +77,12 @@ def select_relevant_pdf_links(
         link_host = (urlparse(clean).hostname or "").lower().removeprefix("www.")
         if link_host != base_host:
             continue
-        low = clean.lower()
-        if any(bad in low for bad in IGNORED_PDF_KEYWORDS):
+        low_url = clean.lower()
+        low_label = (label_map.get(clean) or "").lower()
+        combined = f"{low_url} {low_label}"
+        if any(bad in low_url for bad in IGNORED_PDF_KEYWORDS):
             continue
-        if any(kw in low for kw in RELEVANT_PDF_KEYWORDS):
+        if any(kw in combined for kw in RELEVANT_PDF_KEYWORDS):
             seen.add(clean)
             selected.append(clean)
             if len(selected) >= max_pdfs:
@@ -69,14 +90,48 @@ def select_relevant_pdf_links(
     return selected
 
 
-_BOILERPLATE_TAGS = ("script", "style", "noscript", "svg", "iframe", "form")
+def detect_html_extraction_quality(
+    html_content: str,
+    clean_text: str,
+) -> str:
+    """Classify HTML extractability honestly without guessing missing content.
+
+    Returns one of: `"ok"`, `"js_shell"`, `"login_required"`, `"empty_content"`.
+    """
+    low_html = html_content.lower()
+    text_len = len(clean_text.strip())
+
+    # SPA / client-rendered shell (e.g. DST React/Angular app with empty #root/#app)
+    has_spa_mount = any(
+        marker in low_html
+        for marker in ('id="root"', "id='root'", 'id="app"', "id='app'", "id=\"__next\"", "enable javascript")
+    )
+    if text_len < 120 and has_spa_mount:
+        return "js_shell"
+
+    # Login-gated portal with sparse public content (e.g. Coffee Board Subsidy Portal)
+    if text_len < 600 and 'type="password"' in low_html:
+        return "login_required"
+    if text_len < 600 and "type='password'" in low_html:
+        return "login_required"
+
+    if text_len < 40:
+        return "empty_content"
+
+    return "ok"
+
+
+# Do NOT strip <form>: legacy Indian government ASP.NET WebForms portals wrap
+# the entire page body (announcements, tenders, PDF links) inside <form>.
+_BOILERPLATE_TAGS = ("script", "style", "noscript", "svg", "iframe")
 _CHROME_TAGS = ("nav", "header", "footer", "aside")
 _CHROME_ROLES = {"navigation", "banner", "contentinfo", "complementary"}
 
 
-def _collect_links(root: BeautifulSoup, base_url: str) -> tuple[list[str], list[str]]:
+def _collect_links(root: BeautifulSoup, base_url: str) -> tuple[list[str], list[str], dict[str, str]]:
     links: list[str] = []
     pdf_links: list[str] = []
+    pdf_labels: dict[str, str] = {}
     seen: set[str] = set()
     for a in root.find_all("a", href=True):
         href = str(a["href"]).strip()
@@ -88,7 +143,10 @@ def _collect_links(root: BeautifulSoup, base_url: str) -> tuple[list[str], list[
             links.append(absolute)
             if ".pdf" in absolute.lower():
                 pdf_links.append(absolute)
-    return links, pdf_links
+                label = " ".join(a.get_text(" ", strip=True).split())
+                if label:
+                    pdf_labels[absolute] = label[:200]
+    return links, pdf_links, pdf_labels
 
 
 def extract_html_document(url: str, html_content: str) -> ExtractedDocument:
@@ -137,7 +195,7 @@ def extract_html_document(url: str, html_content: str) -> ExtractedDocument:
             if str(el.get("role") or "").strip().lower() in _CHROME_ROLES:
                 el.decompose()
 
-    links, pdf_links = _collect_links(content_root, url)
+    links, pdf_links, pdf_labels = _collect_links(content_root, url)
     if not pdf_links:
         # Fallback to scanning remaining non-chrome body links if content root had no PDFs.
         fallback_soup = BeautifulSoup(html_content, "html.parser")
@@ -146,11 +204,12 @@ def extract_html_document(url: str, html_content: str) -> ExtractedDocument:
         for el in fallback_soup.find_all(attrs={"role": True}):
             if str(el.get("role") or "").strip().lower() in _CHROME_ROLES:
                 el.decompose()
-        _, pdf_links = _collect_links(fallback_soup, url)
+        _, pdf_links, pdf_labels = _collect_links(fallback_soup, url)
 
     raw_text = content_root.get_text(separator="\n")
     clean_lines = [re.sub(r"\s+", " ", line).strip() for line in raw_text.splitlines()]
     clean_text = "\n".join(line for line in clean_lines if line)
+    quality = detect_html_extraction_quality(html_content, clean_text)
 
     return ExtractedDocument(
         url=url,
@@ -158,7 +217,12 @@ def extract_html_document(url: str, html_content: str) -> ExtractedDocument:
         text=clean_text,
         title=title,
         links=links[:200],
-        metadata={**metadata, "pdf_links": pdf_links[:50]},
+        metadata={
+            **metadata,
+            "pdf_links": pdf_links[:50],
+            "pdf_labels": pdf_labels,
+            "extraction_quality": quality,
+        },
     )
 
 
@@ -216,6 +280,7 @@ def parse_feed_items(source_id: str, feed_url: str, xml_content: str) -> list[Di
     # Atom <entry>
     if not items:
         ns = {"atom": "http://www.w3.org/2005/Atom"}
+        seen_links: set[str] = set()
         for entry in root.findall(".//atom:entry", ns) + root.findall(".//entry"):
             title = (
                 entry.findtext("atom:title", default="", namespaces=ns)
@@ -232,14 +297,133 @@ def parse_feed_items(source_id: str, feed_url: str, xml_content: str) -> list[Di
                 or ""
             ).strip() or None
             if link.strip():
+                abs_link = urljoin(feed_url, link.strip())
+                if abs_link in seen_links:
+                    continue
+                seen_links.add(abs_link)
                 items.append(
                     DiscoveredItem(
                         source_id=source_id,
-                        url=urljoin(feed_url, link.strip()),
+                        url=abs_link,
                         title=title,
                         summary=summary,
                         raw_metadata={"format": "atom"},
                     )
                 )
 
+    if len(items) == 0:
+        pass
     return items
+
+
+_ANNOUNCEMENT_KEYWORDS = (
+    "call for proposal",
+    "call for application",
+    "call-for-proposal",
+    "call-for-application",
+    "fellowship",
+    "grant",
+    "scholarship",
+    "funding",
+    "csr",
+    "scheme",
+    "tender",
+    "rfp",
+    "rfq",
+    "eoi",
+    "expression of interest",
+    "opportunity",
+    "grantee",
+    "subsidy",
+    "nit",
+)
+_IGNORED_ANNOUNCEMENT_PARTS = (
+    "/privacy",
+    "/terms",
+    "/contact",
+    "/about",
+    "/careers",
+    "/login",
+    "/logout",
+    "/sign-in",
+    "/signin",
+    "/accessibility",
+    "/sitemap",
+    "/faq",
+    "/gallery",
+    "/cookie",
+    "facebook.com",
+    "twitter.com",
+    "x.com",
+    "linkedin.com",
+    "youtube.com",
+    "instagram.com",
+)
+
+
+def discover_announcement_links(
+    base_url: str,
+    html_content: str,
+    *,
+    max_links: int = 5,
+    approved_domains: list[str] | None = None,
+) -> list[dict[str, str]]:
+    """Discover same-domain (or approved-domain) funding announcement links from a listing page.
+
+    Skips PDFs (handled by `select_relevant_pdf_links`), boilerplate navigation links,
+    login links, and off-domain URLs. Never invents URLs or performs network requests.
+    """
+    if max_links <= 0 or not html_content:
+        return []
+
+    base_host = (urlparse(base_url).hostname or "").lower().removeprefix("www.")
+    allowed_hosts = {base_host} if base_host else set()
+    if approved_domains:
+        for d in approved_domains:
+            norm = d.strip().lower().removeprefix("www.")
+            if norm:
+                allowed_hosts.add(norm)
+
+    base_norm = base_url.split("#", 1)[0].rstrip("/").lower()
+    soup = BeautifulSoup(html_content, "html.parser")
+    for tag in soup(list(_BOILERPLATE_TAGS)):
+        tag.decompose()
+    root = soup.find("main") or soup.find("article") or soup.body or soup
+    for tag in root(["nav", "header", "footer", "aside"]):
+        tag.decompose()
+
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for a in root.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        absolute = urljoin(base_url, href).split("#", 1)[0]
+        if absolute.rstrip("/").lower() == base_norm:
+            continue
+        if ".pdf" in absolute.lower():
+            continue
+        parsed = urlparse(absolute)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            continue
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if not host or host not in allowed_hosts:
+            continue
+
+        low_url = absolute.lower()
+        if any(bad in low_url for bad in _IGNORED_ANNOUNCEMENT_PARTS):
+            continue
+
+        label = " ".join(a.get_text(" ", strip=True).split())
+        combined = f"{low_url} {label.lower()}"
+        if not any(kw in combined for kw in _ANNOUNCEMENT_KEYWORDS):
+            continue
+
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        results.append({"url": absolute, "label": label[:200]})
+        if len(results) >= max_links:
+            break
+
+    return results

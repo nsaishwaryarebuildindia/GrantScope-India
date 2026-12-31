@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import require_roles
+from app.automation.locks import acquire_distributed_lock, release_distributed_lock
 from app.automation.runner import ingest_document_into_pipeline, run_source_check
 from app.automation.scheduler import (
     acquire_source_lock,
@@ -25,11 +26,18 @@ from app.models.enums import (
     VerificationDecision,
     VerifierType,
 )
-from app.models.ngo import NGOUser, Notification
+from app.models.ngo import NGODocument, NGOProfile, NGOUser, Notification
 from app.models.opportunity import Opportunity
 from app.models.source import SourceRegistry
 from app.services.audit_service import log_admin_action
 from app.services.notification_service import get_notification_provider
+from app.services.storage_service import (
+    DOC_TYPE_TO_PROFILE_FLAG,
+    StorageError,
+    StorageNotConfiguredError,
+    get_storage_backend,
+)
+from app.core.config import get_settings
 
 router = APIRouter(prefix="/admin", tags=["Admin Operations"])
 
@@ -76,8 +84,20 @@ def trigger_source_check(
     source = db.scalar(select(SourceRegistry).where(SourceRegistry.id == source_id))
     if source is None:
         raise HTTPException(status_code=404, detail="Source not found.")
+    if not source.is_active:
+        raise HTTPException(
+            status_code=400,
+            detail="Source is paused. Activate it before running a manual check.",
+        )
 
+    dist_lock = acquire_distributed_lock(f"source:{source.id}", ttl_seconds=300)
+    if dist_lock is None:
+        raise HTTPException(
+            status_code=409,
+            detail="A monitoring check is already running for this source.",
+        )
     if not acquire_source_lock(source.id):
+        release_distributed_lock(dist_lock)
         raise HTTPException(
             status_code=409,
             detail="A monitoring check is already running for this source.",
@@ -86,6 +106,7 @@ def trigger_source_check(
         check = run_source_check(db, source)
     finally:
         release_source_lock(source.id)
+        release_distributed_lock(dist_lock)
     log_admin_action(
         db,
         event_type="source_manual_check",
@@ -336,3 +357,146 @@ def admin_broadcast_announcement(
     )
     db.commit()
     return {"recipients_notified": len(ngos), "provider": provider.provider_name}
+
+
+# --- Admin NGO Document Review (Private Storage) ---
+
+
+class AdminDocumentReviewRequest(BaseModel):
+    decision: str = Field(pattern="^(verified|rejected)$")
+    rejection_reason: str | None = Field(default=None, max_length=1000)
+
+
+@router.get("/ngos/{ngo_user_id}/documents")
+def admin_list_ngo_documents(
+    ngo_user_id: UUID,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_roles(*READ_ROLES)),
+):
+    rows = db.scalars(
+        select(NGODocument)
+        .where(NGODocument.ngo_user_id == ngo_user_id)
+        .order_by(NGODocument.document_type.asc())
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "ngo_user_id": str(r.ngo_user_id),
+            "document_type": r.document_type,
+            "original_filename": r.original_filename,
+            "content_type": r.content_type,
+            "file_size_bytes": r.file_size_bytes,
+            "sha256_checksum": r.sha256_checksum,
+            "security_scan_status": r.security_scan_status,
+            "verification_status": r.verification_status,
+            "verified_at": r.verified_at.isoformat() if r.verified_at else None,
+            "rejection_reason": r.rejection_reason,
+            "created_at": r.created_at.isoformat(),
+            "updated_at": r.updated_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/ngos/documents/{doc_id}/download-url")
+def admin_get_ngo_document_download_url(
+    doc_id: UUID,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_roles(*REVIEW_ROLES)),
+):
+    doc = db.scalar(select(NGODocument).where(NGODocument.id == doc_id))
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    settings = get_settings()
+    try:
+        storage = get_storage_backend()
+        url = storage.generate_download_url(
+            doc.object_key,
+            filename=doc.original_filename,
+            content_type=doc.content_type,
+            expires_in=settings.storage_presign_ttl_seconds,
+        )
+    except (StorageNotConfiguredError, StorageError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return {
+        "download_url": url,
+        "expires_in_seconds": settings.storage_presign_ttl_seconds,
+        "filename": doc.original_filename,
+        "content_type": doc.content_type,
+    }
+
+
+@router.post("/ngos/documents/{doc_id}/review")
+def admin_review_ngo_document(
+    doc_id: UUID,
+    payload: AdminDocumentReviewRequest,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_roles(*REVIEW_ROLES)),
+):
+    doc = db.scalar(select(NGODocument).where(NGODocument.id == doc_id))
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    if payload.decision == "rejected":
+        reason = (payload.rejection_reason or "").strip()
+        if len(reason) < 3:
+            raise HTTPException(
+                status_code=400,
+                detail="A rejection reason of at least 3 characters is required.",
+            )
+        doc.verification_status = "rejected"
+        doc.verified_by_admin_id = admin.id
+        doc.verified_at = utcnow()
+        doc.rejection_reason = reason
+
+        # Notify NGO in-app only (no automatic bulk email).
+        db.add(
+            Notification(
+                recipient_type="ngo",
+                recipient_id=doc.ngo_user_id,
+                category="document_review",
+                title=f"Document rejected: {doc.document_type.upper()}",
+                message=f"Your uploaded {doc.document_type.upper()} document was rejected: {reason}",
+                channel="in_app",
+                delivery_status="delivered",
+                is_read=False,
+                delivered_at=utcnow(),
+            )
+        )
+    else:
+        doc.verification_status = "verified"
+        doc.verified_by_admin_id = admin.id
+        doc.verified_at = utcnow()
+        doc.rejection_reason = None
+
+        profile = db.scalar(
+            select(NGOProfile).where(NGOProfile.ngo_user_id == doc.ngo_user_id)
+        )
+        flag = DOC_TYPE_TO_PROFILE_FLAG.get(doc.document_type)
+        if profile is not None and flag:
+            setattr(profile, flag, True)
+
+    log_admin_action(
+        db,
+        event_type=f"ngo_document_{payload.decision}",
+        message=f"Marked NGO document {doc.document_type.upper()} ({doc.id}) as {payload.decision}.",
+        admin_id=admin.id,
+        details={
+            "document_id": str(doc.id),
+            "ngo_user_id": str(doc.ngo_user_id),
+            "document_type": doc.document_type,
+            "decision": payload.decision,
+            "rejection_reason": doc.rejection_reason,
+        },
+    )
+    db.commit()
+    db.refresh(doc)
+    return {
+        "id": str(doc.id),
+        "document_type": doc.document_type,
+        "verification_status": doc.verification_status,
+        "verified_at": doc.verified_at.isoformat() if doc.verified_at else None,
+        "rejection_reason": doc.rejection_reason,
+    }

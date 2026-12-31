@@ -2,11 +2,12 @@
 
 import { useEffect, useState, FormEvent, useCallback } from "react";
 import Link from "next/link";
-import { Plus, Search } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
 import { AdminShell } from "@/components/admin/AdminShell";
-import { adminApi, type AdminUser } from "@/lib/admin-api";
-import { formatDate } from "@/lib/format";
-import type { OpportunitySummary } from "@/lib/types";
+import { adminApi, type AdminUser, type SourceRecord } from "@/lib/admin-api";
+import { fetchCategories, fetchSectors } from "@/lib/api";
+import { formatDate, formatOpportunityType } from "@/lib/format";
+import type { CategoryRead, OpportunitySummary, SectorRead } from "@/lib/types";
 
 export default function AdminOpportunitiesPage() {
   return (
@@ -25,6 +26,14 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
   const [total, setTotal] = useState(0);
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [approvalFilter, setApprovalFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [sectorFilter, setSectorFilter] = useState("");
+  const [sources, setSources] = useState<SourceRecord[]>([]);
+  const [categories, setCategories] = useState<CategoryRead[]>([]);
+  const [sectors, setSectors] = useState<SectorRead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -36,12 +45,34 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
   const [creating, setCreating] = useState(false);
   const [createMsg, setCreateMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      adminApi.listSources(),
+      fetchCategories(),
+      fetchSectors(),
+    ]).then(([srcRes, catRes, secRes]) => {
+      if (!active) return;
+      if (srcRes.data) setSources(srcRes.data);
+      if (catRes.data) setCategories(catRes.data);
+      if (secRes.data) setSectors(secRes.data);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     const res = await adminApi.listOpportunities({
       q: q.trim() || undefined,
       status: statusFilter || undefined,
+      approval_status: approvalFilter || undefined,
+      opportunity_type: typeFilter || undefined,
+      source_id: sourceFilter || undefined,
+      category: categoryFilter || undefined,
+      sector: sectorFilter || undefined,
       page: 1,
       page_size: 25,
     });
@@ -52,7 +83,27 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
     } else {
       setError(res.error || "Failed to load opportunities.");
     }
-  }, [q, statusFilter]);
+  }, [q, statusFilter, approvalFilter, typeFilter, sourceFilter, categoryFilter, sectorFilter]);
+
+  const hasActiveFilters = Boolean(
+    q.trim() ||
+      statusFilter ||
+      approvalFilter ||
+      typeFilter ||
+      sourceFilter ||
+      categoryFilter ||
+      sectorFilter
+  );
+
+  function clearFilters() {
+    setQ("");
+    setStatusFilter("");
+    setApprovalFilter("");
+    setTypeFilter("");
+    setSourceFilter("");
+    setCategoryFilter("");
+    setSectorFilter("");
+  }
 
   useEffect(() => {
     load();
@@ -82,8 +133,8 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
@@ -94,29 +145,115 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-teal-600 focus:outline-none"
             />
           </div>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setShowCreate((v) => !v)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800"
+            >
+              <Plus className="h-4 w-4" />
+              Add Opportunity
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
           <select
+            aria-label="Filter by status"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-teal-600 focus:outline-none"
           >
             <option value="">All statuses</option>
             <option value="discovered">Discovered</option>
             <option value="needs_verification">Needs verification</option>
             <option value="approved">Approved</option>
+            <option value="upcoming">Upcoming</option>
             <option value="published">Published</option>
             <option value="rejected">Rejected</option>
             <option value="expired">Expired</option>
           </select>
-        </div>
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => setShowCreate((v) => !v)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800"
+          <select
+            aria-label="Filter by approval status"
+            value={approvalFilter}
+            onChange={(e) => setApprovalFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-teal-600 focus:outline-none"
           >
-            <Plus className="h-4 w-4" />
-            Add Opportunity
-          </button>
+            <option value="">All approval states</option>
+            <option value="pending">Pending approval</option>
+            <option value="approved">Approved</option>
+            <option value="changes_requested">Changes requested</option>
+            <option value="rejected">Rejected</option>
+          </select>
+          <select
+            aria-label="Filter by funding type"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-teal-600 focus:outline-none"
+          >
+            <option value="">All funding types</option>
+            <option value="csr_funding">CSR Funding</option>
+            <option value="government_grant">Government Grant</option>
+            <option value="foundation_grant">Foundation Grant</option>
+            <option value="fellowship">Fellowship</option>
+            <option value="tender">Tender</option>
+            <option value="rfp">RFP</option>
+            <option value="call_for_proposals">Call for Proposals</option>
+            <option value="subsidy">Subsidy</option>
+            <option value="other">Other</option>
+          </select>
+          <select
+            aria-label="Filter by source"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-teal-600 focus:outline-none"
+          >
+            <option value="">All sources</option>
+            {sources.map((src) => (
+              <option key={src.id} value={src.id}>
+                {src.source_name}
+              </option>
+            ))}
+          </select>
+          <div className="flex gap-2">
+            <select
+              aria-label="Filter by category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="w-1/2 rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-teal-600 focus:outline-none"
+            >
+              <option value="">Category</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.slug}>
+                  {cat.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by sector"
+              value={sectorFilter}
+              onChange={(e) => setSectorFilter(e.target.value)}
+              className="w-1/2 rounded-lg border border-slate-300 px-2 py-2 text-xs focus:border-teal-600 focus:outline-none"
+            >
+              <option value="">Sector</option>
+              {sectors.map((sec) => (
+                <option key={sec.id} value={sec.slug}>
+                  {sec.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {hasActiveFilters && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:underline"
+            >
+              <X className="h-3.5 w-3.5" />
+              Clear filters
+            </button>
+          </div>
         )}
       </div>
 
@@ -158,6 +295,7 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
               <option value="csr_funding">CSR Funding</option>
               <option value="government_grant">Government Grant</option>
               <option value="foundation_grant">Foundation Grant</option>
+              <option value="fellowship">Fellowship</option>
               <option value="tender">Tender</option>
               <option value="rfp">RFP</option>
               <option value="call_for_proposals">Call for Proposals</option>
@@ -202,6 +340,7 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-4 py-3">Title</th>
+                <th className="px-4 py-3">Type</th>
                 <th className="px-4 py-3">Organisation</th>
                 <th className="px-4 py-3">Status</th>
                 <th className="px-4 py-3">Deadline</th>
@@ -211,13 +350,13 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                     Loading opportunities...
                   </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                     No opportunities found in the database.
                   </td>
                 </tr>
@@ -226,6 +365,9 @@ function OpportunitiesContent({ user }: { user: AdminUser }) {
                   <tr key={opp.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3 font-medium text-navy-900">
                       {opp.title}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {formatOpportunityType(opp.opportunity_type)}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
                       {opp.organisation?.name || opp.organisation_name || "Not specified"}

@@ -25,6 +25,7 @@ Return ONLY valid JSON with these keys:
 - category_slug (MUST be one of: "csr-funding", "government-grants-schemes", "ngo-foundation-grants", "skill-development-education", "environment-sustainability", "rural-development-livelihood", "women-empowerment", "coffee-board", "spices-board", "plantation-boards", or null)
 - sector_slug (MUST be one of: "agriculture-allied", "disaster-relief-resilience", "education-literacy", "environment-climate-action", "gender-women-empowerment", "healthcare-nutrition", "livelihood-skill-development", "rural-development-infrastructure", "technology-social-innovation", "water-sanitation", or null)
 - funding_amount_text (string or null)
+- official_application_url (string or null — ONLY a separate application/registration URL explicitly linked on the page; NEVER copy the source page URL or invent a link)
 - announcement_date_raw (string or null)
 - opening_date_raw (string or null)
 - application_deadline_raw (string or null)
@@ -38,6 +39,43 @@ Return ONLY valid JSON with these keys:
 - verification_flags (array of strings)
 
 STRICT RULE: Never guess or fabricate funding amounts, deadlines, eligibility, or locations. Return null when not explicitly stated in the text. Use ONLY the allowed category_slug and sector_slug values listed above (otherwise null)."""
+
+
+_ALLOWED_OPPORTUNITY_TYPES = frozenset({
+    "csr_funding",
+    "government_grant",
+    "foundation_grant",
+    "tender",
+    "rfp",
+    "call_for_proposals",
+    "fellowship",
+    "subsidy",
+    "other",
+})
+_ALLOWED_CATEGORY_SLUGS = frozenset({
+    "csr-funding",
+    "government-grants-schemes",
+    "ngo-foundation-grants",
+    "skill-development-education",
+    "environment-sustainability",
+    "rural-development-livelihood",
+    "women-empowerment",
+    "coffee-board",
+    "spices-board",
+    "plantation-boards",
+})
+_ALLOWED_SECTOR_SLUGS = frozenset({
+    "agriculture-allied",
+    "disaster-relief-resilience",
+    "education-literacy",
+    "environment-climate-action",
+    "gender-women-empowerment",
+    "healthcare-nutrition",
+    "livelihood-skill-development",
+    "rural-development-infrastructure",
+    "technology-social-innovation",
+    "water-sanitation",
+})
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
@@ -121,15 +159,31 @@ class GeminiAIProvider(AIProvider):
         if "Requires manual admin review before publishing." not in flags:
             flags.append("Requires manual admin review before publishing.")
 
+        raw_type = str(parsed.get("opportunity_type") or "other").strip().lower()
+        safe_type = raw_type if raw_type in _ALLOWED_OPPORTUNITY_TYPES else "other"
+
+        raw_cat = parsed.get("category_slug")
+        safe_cat = raw_cat.strip() if isinstance(raw_cat, str) and raw_cat.strip() in _ALLOWED_CATEGORY_SLUGS else None
+
+        raw_sec = parsed.get("sector_slug")
+        safe_sec = raw_sec.strip() if isinstance(raw_sec, str) and raw_sec.strip() in _ALLOWED_SECTOR_SLUGS else None
+
+        try:
+            conf_val = float(parsed.get("confidence", 0.5))
+        except (TypeError, ValueError):
+            conf_val = 0.5
+        conf_val = max(0.0, min(1.0, conf_val))
+
         return {
             "is_funding_opportunity": bool(parsed.get("is_funding_opportunity", False)),
-            "confidence": float(parsed.get("confidence", 0.5)),
+            "confidence": conf_val,
             "provider": self.provider_name,
             "model": self._model,
-            "opportunity_type": str(parsed.get("opportunity_type") or "other"),
-            "category_slug": parsed.get("category_slug"),
-            "sector_slug": parsed.get("sector_slug"),
+            "opportunity_type": safe_type,
+            "category_slug": safe_cat,
+            "sector_slug": safe_sec,
             "funding_amount_text": parsed.get("funding_amount_text"),
+            "official_application_url": parsed.get("official_application_url"),
             "announcement_date_raw": parsed.get("announcement_date_raw"),
             "opening_date_raw": parsed.get("opening_date_raw"),
             "application_deadline_raw": parsed.get("application_deadline_raw"),

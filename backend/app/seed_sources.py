@@ -26,6 +26,8 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "government-grants-schemes",
+            "page_type": "scheme_directory",
+            "is_opportunity_feed": False,
             "format": "html",
             "approved_domains": ["myscheme.gov.in", "www.myscheme.gov.in"],
             "verified_date": "2026-12-30",
@@ -43,6 +45,9 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "government-grants-schemes",
+            "page_type": "homepage",
+            "is_opportunity_feed": False,
+            "known_limitation": "js_rendered_spa",
             "format": "html",
             "approved_domains": ["dst.gov.in", "www.dst.gov.in"],
             "verified_date": "2026-12-30",
@@ -60,6 +65,8 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "environment-sustainability",
+            "page_type": "homepage",
+            "is_opportunity_feed": False,
             "format": "html",
             "approved_domains": ["moef.gov.in", "www.moef.gov.in"],
             "verified_date": "2026-12-30",
@@ -77,6 +84,8 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "coffee-board",
+            "page_type": "homepage",
+            "is_opportunity_feed": False,
             "format": "html",
             "approved_domains": ["coffeeboard.gov.in", "www.coffeeboard.gov.in"],
             "verified_date": "2026-12-30",
@@ -94,6 +103,9 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "ngo-foundation-grants",
+            "page_type": "homepage",
+            "is_opportunity_feed": False,
+            "known_limitation": "sparse_homepage_content",
             "format": "html",
             "approved_domains": ["tatatrusts.org", "www.tatatrusts.org"],
             "verified_date": "2026-12-30",
@@ -113,6 +125,7 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "monitoring_config": {
             "category_focus": "environment-sustainability",
             "page_type": "call_for_proposals",
+            "is_opportunity_feed": True,
             "format": "html",
             "approved_domains": ["moef.gov.in", "www.moef.gov.in"],
             "verified_date": "2026-12-30",
@@ -131,6 +144,7 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "monitoring_config": {
             "category_focus": "environment-sustainability",
             "page_type": "schemes_listing",
+            "is_opportunity_feed": True,
             "format": "html",
             "approved_domains": ["moef.gov.in", "www.moef.gov.in"],
             "verified_date": "2026-12-30",
@@ -149,6 +163,8 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "monitoring_config": {
             "category_focus": "environment-sustainability",
             "page_type": "circulars_listing",
+            "is_opportunity_feed": True,
+            "known_limitation": "currently_empty_upstream",
             "format": "html",
             "approved_domains": ["moef.gov.in", "www.moef.gov.in"],
             "verified_date": "2026-12-30",
@@ -167,6 +183,7 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "monitoring_config": {
             "category_focus": "coffee-board",
             "page_type": "tenders_listing",
+            "is_opportunity_feed": True,
             "format": "html",
             "approved_domains": ["coffeeboard.gov.in", "www.coffeeboard.gov.in"],
             "verified_date": "2026-12-30",
@@ -184,7 +201,9 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "coffee-board",
-            "page_type": "subsidy_listing",
+            "page_type": "subsidy_portal",
+            "is_opportunity_feed": False,
+            "known_limitation": "login_required",
             "format": "html",
             "approved_domains": ["coffeeboard.gov.in", "www.coffeeboard.gov.in"],
             "verified_date": "2026-12-30",
@@ -202,7 +221,8 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "ngo-foundation-grants",
-            "page_type": "grantee_opportunities",
+            "page_type": "funding_announcements",
+            "is_opportunity_feed": True,
             "format": "html",
             "approved_domains": ["tatatrusts.org", "www.tatatrusts.org"],
             "verified_date": "2026-12-30",
@@ -221,7 +241,8 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "respects_robots_txt": True,
         "monitoring_config": {
             "category_focus": "ngo-foundation-grants",
-            "page_type": "foundation_homepage",
+            "page_type": "homepage",
+            "is_opportunity_feed": False,
             "format": "html",
             "approved_domains": ["wiprofoundation.org", "www.wiprofoundation.org"],
             "verified_date": "2026-12-30",
@@ -241,6 +262,7 @@ VERIFIED_OFFICIAL_SOURCES: list[dict[str, object]] = [
         "monitoring_config": {
             "category_focus": "skill-development-education",
             "page_type": "fellowship_announcement",
+            "is_opportunity_feed": True,
             "format": "html",
             "approved_domains": ["wiprofoundation.org", "www.wiprofoundation.org"],
             "verified_date": "2026-12-30",

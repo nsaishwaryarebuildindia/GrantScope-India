@@ -25,6 +25,10 @@ export interface NGOUser {
   email: string;
   full_name: string;
   is_active: boolean;
+  is_email_verified: boolean;
+  email_verified_at: string | null;
+  notify_funding_alerts: boolean;
+  notify_application_updates: boolean;
   profile: NGOProfile | null;
 }
 
@@ -60,6 +64,28 @@ export interface NGONotification {
   delivery_status: string;
   is_read: boolean;
   delivered_at: string;
+}
+
+export interface NGODocument {
+  id: string;
+  document_type: "12a" | "80g" | "csr1" | "fcra" | string;
+  original_filename: string;
+  content_type: string;
+  file_size_bytes: number;
+  sha256_checksum: string;
+  security_scan_status: string;
+  verification_status: "pending" | "verified" | "rejected" | string;
+  verified_at: string | null;
+  rejection_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NGODocumentDownloadResponse {
+  download_url: string;
+  expires_in_seconds: number;
+  filename: string;
+  content_type: string;
 }
 
 export interface ApiResult<T> {
@@ -109,6 +135,34 @@ export const ngoApi = {
     }),
   logout: () => ngoFetch<{ message: string }>("/ngo/logout", { method: "POST" }),
   me: () => ngoFetch<NGOUser>("/ngo/me"),
+  verifyEmail: (token: string) =>
+    ngoFetch<{ message: string }>("/ngo/verify-email", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  resendVerification: (email: string) =>
+    ngoFetch<{ message: string }>("/ngo/resend-verification", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  updatePreferences: (payload: {
+    notify_funding_alerts?: boolean;
+    notify_application_updates?: boolean;
+  }) =>
+    ngoFetch<NGOUser>("/ngo/preferences", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  forgotPassword: (email: string) =>
+    ngoFetch<{ message: string }>("/ngo/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  resetPassword: (token: string, new_password: string) =>
+    ngoFetch<{ message: string }>("/ngo/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, new_password }),
+    }),
   updateProfile: (payload: Partial<NGOProfile>) =>
     ngoFetch<NGOProfile>("/ngo/profile", { method: "PUT", body: JSON.stringify(payload) }),
   recommendations: () => ngoFetch<MatchRecommendation[]>("/ngo/recommendations"),
@@ -122,11 +176,49 @@ export const ngoApi = {
     ngoFetch<{ status: string }>(`/ngo/saved/${opportunity_id}`, { method: "DELETE" }),
   applications: () => ngoFetch<ApplicationRow[]>("/ngo/applications"),
   upsertApplication: (opportunity_id: string, status: string, notes?: string) =>
-    ngoFetch<{ id: string; status: string }>("/ngo/applications", {
+    ngoFetch<{ id: string; status: string; submitted_at?: string | null }>("/ngo/applications", {
       method: "POST",
       body: JSON.stringify({ opportunity_id, status, notes }),
     }),
+  removeApplication: (opportunity_id: string) =>
+    ngoFetch<{ status: string }>(`/ngo/applications/${opportunity_id}`, { method: "DELETE" }),
   notifications: () => ngoFetch<NGONotification[]>("/ngo/notifications"),
   markRead: (id: string) =>
     ngoFetch<{ status: string }>(`/ngo/notifications/${id}/read`, { method: "POST" }),
+  documents: () => ngoFetch<NGODocument[]>("/ngo/documents"),
+  uploadDocument: async (docType: string, file: File): Promise<ApiResult<NGODocument>> => {
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch(`${V1}/ngo/documents/${encodeURIComponent(docType)}`, {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        let msg = `Request failed (${res.status})`;
+        try {
+          const body = await res.json();
+          if (typeof body?.detail === "string") msg = body.detail;
+          else if (body?.error?.message) msg = String(body.error.message);
+        } catch {
+          // fallback
+        }
+        return { data: null, error: msg, status: res.status };
+      }
+      return { data: (await res.json()) as NGODocument, error: null, status: res.status };
+    } catch {
+      return { data: null, error: "Unable to connect to the backend API.", status: 0 };
+    }
+  },
+  documentDownloadUrl: (docType: string) =>
+    ngoFetch<NGODocumentDownloadResponse>(
+      `/ngo/documents/${encodeURIComponent(docType)}/download-url`
+    ),
+  deleteDocument: (docType: string) =>
+    ngoFetch<{ status: string; document_type: string }>(
+      `/ngo/documents/${encodeURIComponent(docType)}`,
+      { method: "DELETE" }
+    ),
 };

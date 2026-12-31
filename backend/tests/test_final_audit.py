@@ -106,7 +106,10 @@ def test_ngo_data_isolation_strictly_enforced(client: TestClient, db_session: Se
     db_session.commit()
     db_session.refresh(opp)
 
-    # Register NGO A & save opportunity + grab welcome notification id.
+    from app.api.v1.ngo import _create_email_verification_token
+    from app.models.ngo import NGOUser
+
+    # Register NGO A, verify email & save opportunity + grab welcome notification id.
     reg_a = client.post(
         "/api/v1/ngo/register",
         json={
@@ -117,12 +120,15 @@ def test_ngo_data_isolation_strictly_enforced(client: TestClient, db_session: Se
         },
     )
     assert reg_a.status_code == 201
+    user_a = db_session.query(NGOUser).filter(NGOUser.email == "ngoa@example.org").first()
+    assert user_a is not None
+    assert client.post("/api/v1/ngo/verify-email", json={"token": _create_email_verification_token(user_a)}).status_code == 200
     notif_a_id = client.get("/api/v1/ngo/notifications").json()[0]["id"]
     assert client.post("/api/v1/ngo/saved", json={"opportunity_id": str(opp.id)}).status_code == 201
     assert client.post("/api/v1/ngo/applications", json={"opportunity_id": str(opp.id), "status": "interested"}).status_code == 200
     client.post("/api/v1/ngo/logout")
 
-    # Register NGO B and confirm it cannot see or mutate NGO A's private records.
+    # Register NGO B, verify email and confirm it cannot see or mutate NGO A's private records.
     reg_b = client.post(
         "/api/v1/ngo/register",
         json={
@@ -133,6 +139,9 @@ def test_ngo_data_isolation_strictly_enforced(client: TestClient, db_session: Se
         },
     )
     assert reg_b.status_code == 201
+    user_b = db_session.query(NGOUser).filter(NGOUser.email == "ngob@example.org").first()
+    assert user_b is not None
+    assert client.post("/api/v1/ngo/verify-email", json={"token": _create_email_verification_token(user_b)}).status_code == 200
     assert client.get("/api/v1/ngo/saved").json() == []
     assert client.get("/api/v1/ngo/applications").json() == []
     assert client.delete(f"/api/v1/ngo/saved/{opp.id}").status_code == 404

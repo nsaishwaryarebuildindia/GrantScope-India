@@ -41,6 +41,11 @@ _FY_RE = re.compile(
     r"\b(?:FY|F\.Y\.|Financial\s+Year)\s*(\d{4})\s*[-–/]\s*(\d{2}|\d{4})\b",
     re.IGNORECASE,
 )
+_CYCLE_YEAR_RE = re.compile(
+    r"\b(?:applications?|fellowship|call|grants?|scheme|proposals?|cycle|program(?:me)?|cohort|round)\b"
+    r"[^\n.;]{0,35}?\b(20\d{2})\s*[-–/]\s*(\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
 _URL_YEAR_RE = re.compile(r"/(20\d{2})(?:/\d{2})?/")
 
 
@@ -107,7 +112,7 @@ def parse_financial_year(text: str | None) -> tuple[int, int] | None:
     """Extract Indian financial year (April 1 start_year -> March 31 end_year)."""
     if not text:
         return None
-    m = _FY_RE.search(text)
+    m = _FY_RE.search(text) or _CYCLE_YEAR_RE.search(text)
     if not m:
         return None
     start = int(m.group(1))

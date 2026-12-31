@@ -15,6 +15,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.automation.change_detection import compare_opportunity_fields
+from app.automation.discovery import discover_source_announcements
+from app.automation.enrichment import (
+    extract_official_application_url,
+    parse_indian_funding_amount,
+)
 from app.automation.extractors import (
     extract_html_document,
     extract_pdf_document,
@@ -24,6 +29,7 @@ from app.automation.extractors import (
 from app.automation.freshness import assess_freshness
 from app.automation.gemini_adapter import get_ai_provider
 from app.automation.hashing import compute_content_hash, find_duplicate_opportunity
+from app.automation.retry import execute_with_retry
 from app.automation.robots import can_fetch_from_robots_txt, robots_txt_url_for
 from app.automation.security import UnsafeURLError, validate_safe_url
 from app.core.config import get_settings
@@ -86,9 +92,13 @@ def _log(
 
 
 MAX_LINKED_PDFS = 2
+MAX_DISCOVERED_ANNOUNCEMENTS = 3
 MAX_PDF_BYTES = 10 * 1024 * 1024
 MAX_REDIRECTS = 3
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+_LISTING_PAGE_TYPES = frozenset(
+    {"schemes_listing", "circulars_listing", "tenders_listing", "funding_announcements"}
+)
 
 
 class RobotsBlockedError(RuntimeError):
@@ -168,10 +178,16 @@ def _fetch_linked_pdfs(
     *,
     respect_robots: bool = True,
     approved_domains: list[str] | None = None,
+    pdf_labels: dict[str, str] | None = None,
 ) -> list[dict[str, object]]:
     """Safely fetch & extract up to MAX_LINKED_PDFS same-domain relevant PDFs."""
     settings = get_settings()
-    candidates = select_relevant_pdf_links(base_url, pdf_links, max_pdfs=MAX_LINKED_PDFS)
+    candidates = select_relevant_pdf_links(
+        base_url,
+        pdf_links,
+        max_pdfs=MAX_LINKED_PDFS,
+        pdf_labels=pdf_labels,
+    )
     results: list[dict[str, object]] = []
     if not candidates:
         return results
@@ -267,6 +283,7 @@ def ingest_document_into_pipeline(
         combined_text = doc.text
         if job_type == ExtractionJobType.HTML.value:
             pdf_links = doc.metadata.get("pdf_links") or []
+            pdf_labels = doc.metadata.get("pdf_labels") or {}
             if isinstance(pdf_links, list) and pdf_links:
                 fetcher = linked_pdf_fetcher or (
                     lambda base, links: _fetch_linked_pdfs(
@@ -274,6 +291,7 @@ def ingest_document_into_pipeline(
                         links,
                         respect_robots=source.respects_robots_txt if source else True,
                         approved_domains=approved_domains,
+                        pdf_labels=pdf_labels if isinstance(pdf_labels, dict) else None,
                     )
                 )
                 inspected_pdfs = fetcher(canonical, pdf_links)
@@ -286,6 +304,27 @@ def ingest_document_into_pipeline(
                         pdf_creation_date_raw = str(pmeta["creation_date"])
                     if not pdf_source_url_hint and pdf_item.get("url"):
                         pdf_source_url_hint = str(pdf_item["url"])
+
+            quality = str(doc.metadata.get("extraction_quality") or "ok")
+            if quality in {"js_shell", "login_required", "empty_content"} and not inspected_pdfs:
+                job.status = ExtractionJobStatus.COMPLETED.value
+                job.completed_at = utcnow()
+                _log(
+                    db,
+                    module_name="extraction",
+                    level=LogLevel.WARNING.value,
+                    event_type="unextractable_source_page",
+                    message=f"Skipped unextractable HTML page ({quality}): {canonical}",
+                    source_id=source.id if source else None,
+                    job_id=job.id,
+                    details={"quality": quality, "text_length": len(combined_text.strip())},
+                )
+                db.commit()
+                return {
+                    "status": "skipped_unextractable",
+                    "reason": quality,
+                    "job_id": str(job.id),
+                }
 
         content_hash = compute_content_hash(title, combined_text)
 
@@ -462,6 +501,19 @@ def ingest_document_into_pipeline(
             sec = db.scalar(select(Sector).where(Sector.slug == analysis["sector_slug"]))
             sector_id = sec.id if sec else None
 
+        funding_amount_text = analysis.get("funding_amount_text")
+        funding_min, funding_max = parse_indian_funding_amount(funding_amount_text)
+        html_source_for_links = (
+            (raw_content.decode("utf-8", errors="replace") if isinstance(raw_content, bytes) else raw_content)
+            if job_type == ExtractionJobType.HTML.value
+            else None
+        )
+        official_app_url = extract_official_application_url(
+            source_url=canonical,
+            html_content=html_source_for_links,
+            gemini_candidate=analysis.get("official_application_url"),
+        )
+
         opp = Opportunity(
             slug=_unique_slug(db, _slugify(title)),
             title=title[:500],
@@ -471,13 +523,16 @@ def ingest_document_into_pipeline(
             sector_id=sector_id,
             short_description=analysis.get("short_description"),
             description=combined_text[:8000] if combined_text else None,
-            funding_amount_text=analysis.get("funding_amount_text"),
+            funding_amount_text=funding_amount_text,
+            funding_amount_min=funding_min,
+            funding_amount_max=funding_max,
             eligible_applicants=analysis.get("eligible_applicants"),
             geographic_eligibility=analysis.get("geographic_eligibility"),
             registration_requirements=analysis.get("registration_requirements"),
             announcement_date=freshness.announcement_date,
             opening_date=freshness.opening_date,
             application_deadline=freshness.application_deadline,
+            official_application_url=official_app_url,
             original_source_url=canonical,
             canonical_url=canonical,
             content_hash=content_hash,
@@ -487,6 +542,7 @@ def ingest_document_into_pipeline(
             ai_extraction_confidence=analysis.get("confidence"),
             raw_extracted_payload={
                 **analysis,
+                "financial_year": freshness.financial_year or analysis.get("financial_year"),
                 "freshness_status": freshness.status,
                 "freshness_reasons": freshness.reasons,
                 "inspected_pdfs": [p.get("url") for p in inspected_pdfs],
@@ -575,22 +631,35 @@ def run_source_check(db: Session, source: SourceRegistry) -> SourceCheck:
             headers={"User-Agent": settings.worker_user_agent},
             follow_redirects=False,
         ) as client:
-            resp, final_url = fetch_url_with_safe_redirects(
-                client,
-                source.source_url,
-                approved_domains=approved_domains,
-                respect_robots=source.respects_robots_txt,
-                user_agent=settings.worker_user_agent,
-                resolve_dns=True,
-                max_bytes=MAX_PDF_BYTES,
+            def _fetch_once() -> tuple[httpx.Response, str]:
+                r, target = fetch_url_with_safe_redirects(
+                    client,
+                    source.source_url,
+                    approved_domains=approved_domains,
+                    respect_robots=source.respects_robots_txt,
+                    user_agent=settings.worker_user_agent,
+                    resolve_dns=True,
+                    max_bytes=MAX_PDF_BYTES,
+                )
+                check.http_status = r.status_code
+                r.raise_for_status()
+                return r, target
+
+            (resp, final_url), attempts_used, retry_errors = execute_with_retry(
+                _fetch_once,
+                max_attempts=3,
+                base_seconds=0.5,
+                max_seconds=10.0,
             )
+            check.check_metadata = {
+                "attempts": attempts_used,
+                "retry_errors": retry_errors,
+            }
             safe_url = validate_safe_url(
                 final_url,
                 approved_domains=approved_domains,
                 resolve_dns=False,
             )
-            check.http_status = resp.status_code
-            resp.raise_for_status()
             ctype = resp.headers.get("content-type", "text/html")
 
             items_new = 0
@@ -599,6 +668,7 @@ def run_source_check(db: Session, source: SourceRegistry) -> SourceCheck:
             if source.monitoring_method == MonitoringMethod.RSS.value or "xml" in ctype.lower():
                 feed_items = parse_feed_items(str(source.id), safe_url, resp.text)
                 items_discovered = len(feed_items)
+                failed_items = 0
                 for fi in feed_items[:10]:
                     res = ingest_document_into_pipeline(
                         db,
@@ -607,20 +677,226 @@ def run_source_check(db: Session, source: SourceRegistry) -> SourceCheck:
                         content_type="text/html",
                         raw_content=f"<html><head><title>{fi.title or ''}</title></head><body>{fi.summary or ''}</body></html>",
                         source_check_id=check.id,
+                        approved_domains=approved_domains,
                     )
                     if res.get("status") == "staged":
                         items_new += 1
+                    elif res.get("status") == "failed":
+                        failed_items += 1
+                if items_discovered > 0 and failed_items == min(items_discovered, 10):
+                    check.status = SourceCheckStatus.FAILED.value
+                    check.error_message = "All discovered feed items failed extraction."
+                    check.items_discovered = items_discovered
+                    check.items_new = items_new
+                    check.completed_at = utcnow()
+                    source.last_checked_at = utcnow()
+                    source.consecutive_failures += 1
+                    db.commit()
+                    return check
             else:
-                res = ingest_document_into_pipeline(
-                    db,
-                    source=source,
-                    url=safe_url,
-                    content_type=ctype,
-                    raw_content=resp.content if "pdf" in ctype.lower() else resp.text,
-                    source_check_id=check.id,
+                cfg = source.monitoring_config if isinstance(source.monitoring_config, dict) else {}
+                page_type = str(cfg.get("page_type") or "").strip().lower()
+                is_listing = (
+                    "pdf" not in ctype.lower()
+                    and page_type in _LISTING_PAGE_TYPES
+                    and cfg.get("is_opportunity_feed") is not False
                 )
-                if res.get("status") == "staged":
-                    items_new = 1
+
+                if is_listing:
+                    discovery = discover_source_announcements(
+                        source,
+                        resp.text,
+                        max_announcements=MAX_DISCOVERED_ANNOUNCEMENTS,
+                        max_pdfs=MAX_LINKED_PDFS,
+                    )
+                    d_status = str(discovery["status"])
+                    check.check_metadata = {
+                        **(check.check_metadata or {}),
+                        "discovery_status": d_status,
+                        "discovered_announcements": len(discovery["announcements"]),
+                    }
+
+                    if d_status == "unchanged":
+                        check.status = SourceCheckStatus.SUCCESS.value
+                        check.items_discovered = 0
+                        check.items_new = 0
+                        check.completed_at = utcnow()
+                        source.last_checked_at = utcnow()
+                        source.last_successful_check_at = utcnow()
+                        source.consecutive_failures = 0
+                        db.commit()
+                        return check
+
+                    if d_status == "unextractable":
+                        check.status = SourceCheckStatus.SUCCESS.value
+                        check.items_discovered = 0
+                        check.items_new = 0
+                        check.error_message = f"Skipped unextractable listing ({discovery['quality']})."
+                        check.completed_at = utcnow()
+                        source.last_checked_at = utcnow()
+                        _log(
+                            db,
+                            module_name="discovery",
+                            level=LogLevel.WARNING.value,
+                            event_type="unextractable_listing_skipped",
+                            message=f"Listing page {safe_url} skipped ({discovery['quality']}).",
+                            source_id=source.id,
+                            details={"quality": discovery["quality"]},
+                        )
+                        db.commit()
+                        return check
+
+                    # Process discovered child announcement pages safely (SSRF, domain, robots, retry).
+                    ann_list = discovery["announcements"]
+                    items_discovered = 1 + len(ann_list)
+                    failed_count = 0
+                    skipped_count = 0
+                    failed_urls: list[str] = []
+                    for ann in ann_list:
+                        ann_url = str(ann.get("url") or "").strip()
+                        if not ann_url:
+                            continue
+                        try:
+                            (ann_resp, ann_final_url), _att, _errs = execute_with_retry(
+                                lambda target=ann_url: fetch_url_with_safe_redirects(
+                                    client,
+                                    target,
+                                    approved_domains=approved_domains,
+                                    respect_robots=source.respects_robots_txt,
+                                    user_agent=settings.worker_user_agent,
+                                    resolve_dns=True,
+                                    max_bytes=MAX_PDF_BYTES,
+                                ),
+                                max_attempts=2,
+                                base_seconds=0.3,
+                                max_seconds=5.0,
+                            )
+                            ann_resp.raise_for_status()
+                            ann_safe_url = validate_safe_url(
+                                ann_final_url,
+                                approved_domains=approved_domains,
+                                resolve_dns=False,
+                            )
+                            ann_ctype = ann_resp.headers.get("content-type", "text/html")
+                            ann_res = ingest_document_into_pipeline(
+                                db,
+                                source=source,
+                                url=ann_safe_url,
+                                content_type=ann_ctype,
+                                raw_content=(
+                                    ann_resp.content
+                                    if "pdf" in ann_ctype.lower()
+                                    else ann_resp.text
+                                ),
+                                source_check_id=check.id,
+                                approved_domains=approved_domains,
+                            )
+                            ann_status = ann_res.get("status")
+                            if ann_status == "staged":
+                                items_new += 1
+                            elif ann_status == "failed":
+                                failed_count += 1
+                                failed_urls.append(ann_url)
+                            else:
+                                skipped_count += 1
+                        except (RobotsBlockedError, UnsafeURLError) as policy_exc:
+                            # Permanent policy blocks are skipped honestly without forcing endless retries.
+                            skipped_count += 1
+                            _log(
+                                db,
+                                module_name="discovery",
+                                level=LogLevel.WARNING.value,
+                                event_type="announcement_blocked_by_policy",
+                                message=f"Blocked unsafe/disallowed announcement {ann_url}: {type(policy_exc).__name__}",
+                                source_id=source.id,
+                                details={"url": ann_url, "error": str(policy_exc)[:300]},
+                            )
+                        except Exception as ann_exc:
+                            failed_count += 1
+                            failed_urls.append(ann_url)
+                            _log(
+                                db,
+                                module_name="discovery",
+                                level=LogLevel.WARNING.value,
+                                event_type="announcement_fetch_failed",
+                                message=f"Failed announcement {ann_url}: {type(ann_exc).__name__}",
+                                source_id=source.id,
+                                details={"url": ann_url, "error": str(ann_exc)[:300]},
+                            )
+
+                    # Also inspect the listing page itself (preserves Coffee Board tender table text & PDFs).
+                    res = ingest_document_into_pipeline(
+                        db,
+                        source=source,
+                        url=safe_url,
+                        content_type=ctype,
+                        raw_content=resp.text,
+                        source_check_id=check.id,
+                        approved_domains=approved_domains,
+                    )
+                    listing_status = res.get("status")
+                    if listing_status == "staged":
+                        items_new += 1
+                    elif listing_status == "failed":
+                        failed_count += 1
+                        failed_urls.append(safe_url)
+                    else:
+                        skipped_count += 1
+
+                    check.check_metadata = {
+                        **(check.check_metadata or {}),
+                        "discovery_status": d_status,
+                        "discovered_announcements": len(ann_list),
+                        "staged_count": items_new,
+                        "skipped_count": skipped_count,
+                        "failed_count": failed_count,
+                        "failed_urls": failed_urls[:10],
+                    }
+
+                    if failed_count > 0:
+                        # Do NOT persist last_page_hash and do NOT mark SUCCESS on partial/full failure.
+                        check.status = SourceCheckStatus.FAILED.value
+                        check.items_discovered = items_discovered
+                        check.items_new = items_new
+                        check.error_message = (
+                            f"{failed_count} item(s) failed during discovery; "
+                            f"{items_new} staged, {skipped_count} skipped. "
+                            "Page hash not saved so failed items retry."
+                        )
+                        check.completed_at = utcnow()
+                        source.last_checked_at = utcnow()
+                        source.consecutive_failures += 1
+                        db.commit()
+                        return check
+
+                    # Persist listing hash only when ALL discovered items succeeded or were cleanly skipped.
+                    if discovery.get("content_hash"):
+                        source.monitoring_config = {
+                            **cfg,
+                            "last_page_hash": discovery["content_hash"],
+                        }
+                else:
+                    res = ingest_document_into_pipeline(
+                        db,
+                        source=source,
+                        url=safe_url,
+                        content_type=ctype,
+                        raw_content=resp.content if "pdf" in ctype.lower() else resp.text,
+                        source_check_id=check.id,
+                        approved_domains=approved_domains,
+                    )
+                    if res.get("status") == "staged":
+                        items_new = 1
+                    elif res.get("status") == "failed":
+                        check.status = SourceCheckStatus.FAILED.value
+                        check.error_message = str(res.get("error") or "Document ingestion failed.")
+                        check.items_discovered = items_discovered
+                        check.items_new = 0
+                        check.completed_at = utcnow()
+                        source.last_checked_at = utcnow()
+                        source.consecutive_failures += 1
+                        db.commit()
+                        return check
 
             check.status = SourceCheckStatus.SUCCESS.value
             check.items_discovered = items_discovered

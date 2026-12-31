@@ -12,6 +12,7 @@ os.environ["GEMINI_API_KEY"] = ""
 os.environ["RESEND_API_KEY"] = ""
 os.environ["RATE_LIMIT_BACKEND"] = "memory"
 os.environ["REDIS_URL"] = ""
+os.environ["STORAGE_BACKEND"] = "memory"
 
 from collections.abc import Generator
 
@@ -23,6 +24,7 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401
 from app.core.database import Base, get_db
+from app.core.rate_limit import reset_rate_limits
 from app.main import create_app
 
 
@@ -48,6 +50,7 @@ def db_session() -> Generator[Session, None, None]:
 @pytest.fixture()
 def client(db_session: Session) -> Generator[TestClient, None, None]:
     """FastAPI TestClient wired to the isolated test database session."""
+    reset_rate_limits()
     app = create_app()
 
     def override_get_db() -> Generator[Session, None, None]:

@@ -295,6 +295,28 @@ def test_html_cleaning_strips_chrome_and_preserves_announcement_and_pdfs() -> No
     assert "https://example.gov.in/uploads/cyber_security_policy.pdf" not in doc.metadata["pdf_links"]
 
 
+def test_html_cleaning_preserves_aspnet_form_wrapped_content() -> None:
+    html = """
+    <html><head><title>Coffee Board Tenders</title></head>
+    <body>
+      <form id="form1" runat="server">
+        <nav><a href="/home">Home</a></nav>
+        <div>
+          <h1>Active Tenders & Notices 2027</h1>
+          <p>Tender for subsidy evaluation study. Last Date: 31 January 2027.</p>
+          <a href="/tenders/eval-2027.pdf">Download Tender Notice PDF</a>
+        </div>
+        <footer>Copyright 2027</footer>
+      </form>
+    </body></html>
+    """
+    doc = extract_html_document("https://coffeeboard.gov.in/Tenders.aspx", html)
+    assert "Active Tenders & Notices 2027" in doc.text
+    assert "31 January 2027" in doc.text
+    assert "https://coffeeboard.gov.in/tenders/eval-2027.pdf" in doc.metadata["pdf_links"]
+    assert "Copyright 2027" not in doc.text
+
+
 def test_scheduler_disabled_does_not_start() -> None:
     sched = SourceScheduler()
     with patch("app.automation.scheduler.get_settings") as mock_settings:

@@ -59,6 +59,12 @@ def serialize_opportunity_summary(opp: Opportunity) -> OpportunitySummary:
 
 def serialize_opportunity_detail(opp: Opportunity) -> OpportunityDetail:
     org_name = opp.organisation.name if opp.organisation else opp.organisation_name_raw
+    raw_payload = opp.raw_extracted_payload or {}
+    financial_year = (
+        str(raw_payload.get("financial_year")).strip()
+        if isinstance(raw_payload, dict) and raw_payload.get("financial_year")
+        else None
+    )
     return OpportunityDetail(
         id=opp.id,
         slug=opp.slug,
@@ -90,6 +96,7 @@ def serialize_opportunity_detail(opp: Opportunity) -> OpportunityDetail:
         required_documents=opp.required_documents,
         announcement_date=opp.announcement_date,
         official_application_url=opp.official_application_url,
+        financial_year=financial_year,
         ai_extraction_confidence=opp.ai_extraction_confidence,
         admin_approval_status=opp.admin_approval_status,
         created_at=opp.created_at,

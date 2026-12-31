@@ -40,6 +40,7 @@ export interface OpportunityDetail extends OpportunitySummary {
   announcement_date: string | null;
   official_application_url: string | null;
   original_source_url: string;
+  financial_year?: string | null;
   ai_extraction_confidence: string | number | null;
   admin_approval_status: string;
   created_at: string;

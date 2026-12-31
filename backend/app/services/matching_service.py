@@ -3,10 +3,15 @@
 Never claims eligibility when required information is missing or unspecified.
 """
 
+import re
+from datetime import datetime, timezone
 from typing import Any
 
 from app.models.ngo import NGOProfile
 from app.models.opportunity import Opportunity
+
+
+_YEARS_EXP_RE = re.compile(r"(?:minimum|at least|min\.?)\s+(\d{1,2})\s+years?", re.IGNORECASE)
 
 
 def evaluate_match(profile: NGOProfile, opp: Opportunity) -> dict[str, Any]:
@@ -85,6 +90,25 @@ def evaluate_match(profile: NGOProfile, opp: Opportunity) -> dict[str, Any]:
         reasons.append("Opportunity accepts NGO / nonprofit organisations.")
     else:
         reasons.append("Review eligible applicant details manually.")
+
+    # 5. Experience requirement (advisory / +10 bonus when explicitly stated)
+    exp_match = _YEARS_EXP_RE.search(f"{elig_text} {reg_text}")
+    if exp_match:
+        max_score += 10
+        req_years = int(exp_match.group(1))
+        if profile.year_established is None:
+            insufficient_info.append(
+                f"Add year established to verify the {req_years}-year experience requirement."
+            )
+        else:
+            years_active = max(0, datetime.now(timezone.utc).year - profile.year_established)
+            if years_active >= req_years:
+                score += 10
+                reasons.append(f"Meets {req_years}+ year experience requirement ({years_active} years).")
+            else:
+                reasons.append(
+                    f"Requires {req_years}+ years of experience; profile shows {years_active} year(s)."
+                )
 
     normalized_score = round((score / max_score) * 100) if max_score > 0 else 0
     if insufficient_info and score == 0:

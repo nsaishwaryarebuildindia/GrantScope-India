@@ -66,6 +66,15 @@ def test_fy_2027_28_is_upcoming() -> None:
         reference_date=REF_TODAY,
     )
     assert res.status == "upcoming"
+    assert res.financial_year == "FY 2027-28"
+
+    # Implicit funding cycle range without literal "FY" prefix.
+    res_cycle = assess_freshness(
+        financial_year_text="Wipro Foundation Education Fellowship - Call For Applications 2027-28",
+        reference_date=REF_TODAY,
+    )
+    assert res_cycle.status == "upcoming"
+    assert res_cycle.financial_year == "FY 2027-28"
 
 
 def test_upcoming_opportunity_via_opening_date() -> None:

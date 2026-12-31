@@ -29,6 +29,7 @@ from app.models.enums import (
 )
 from app.models.opportunity import Opportunity
 from app.models.source import SourceCheck, SourceRegistry
+from app.models.taxonomy import Category, Sector
 from app.schemas.admin import (
     AdminOpportunityCreate,
     AdminOpportunityDetailResponse,
@@ -181,6 +182,10 @@ def admin_list_opportunities(
     q: str | None = Query(default=None, max_length=200),
     status_filter: str | None = Query(default=None, alias="status"),
     approval_status: str | None = Query(default=None),
+    source_id: UUID | None = Query(default=None),
+    category: str | None = Query(default=None, max_length=150),
+    sector: str | None = Query(default=None, max_length=150),
+    opportunity_type: str | None = Query(default=None, max_length=60),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -205,6 +210,16 @@ def admin_list_opportunities(
         stmt = stmt.where(Opportunity.status == status_filter)
     if approval_status:
         stmt = stmt.where(Opportunity.admin_approval_status == approval_status)
+    if source_id:
+        stmt = stmt.where(Opportunity.source_id == source_id)
+    if category and category.strip():
+        cat_val = category.strip()
+        stmt = stmt.where(Opportunity.category.has(Category.slug == cat_val))
+    if sector and sector.strip():
+        sec_val = sector.strip()
+        stmt = stmt.where(Opportunity.sector.has(Sector.slug == sec_val))
+    if opportunity_type and opportunity_type.strip():
+        stmt = stmt.where(Opportunity.opportunity_type == opportunity_type.strip())
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = (

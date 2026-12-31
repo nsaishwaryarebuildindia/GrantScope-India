@@ -81,6 +81,16 @@ class Settings(BaseSettings):
     linkedin_api_version: str = Field(default="202501")
     linkedin_token_encryption_key: str = Field(default="")
 
+    # Private NGO Document Storage (Cloudflare R2 / S3-compatible; disabled until configured)
+    storage_backend: str = Field(default="disabled")  # "disabled" | "memory" | "s3"
+    storage_endpoint_url: str = Field(default="")
+    storage_bucket: str = Field(default="")
+    storage_access_key_id: str = Field(default="")
+    storage_secret_access_key: str = Field(default="")
+    storage_region: str = Field(default="auto")
+    storage_max_upload_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024)
+    storage_presign_ttl_seconds: int = Field(default=120, ge=30, le=600)
+
     @field_validator("api_v1_prefix")
     @classmethod
     def normalize_prefix(cls, value: str) -> str:
