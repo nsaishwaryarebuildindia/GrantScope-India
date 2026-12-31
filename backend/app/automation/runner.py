@@ -7,6 +7,7 @@ Orchestrates:
 """
 
 import re
+from urllib.parse import urldefrag, urljoin
 from uuid import UUID
 
 import httpx
@@ -86,6 +87,79 @@ def _log(
 
 MAX_LINKED_PDFS = 2
 MAX_PDF_BYTES = 10 * 1024 * 1024
+MAX_REDIRECTS = 3
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
+
+class RobotsBlockedError(RuntimeError):
+    """Raised when robots.txt disallows fetching the target or a redirect destination."""
+
+
+def fetch_url_with_safe_redirects(
+    client: httpx.Client,
+    url: str,
+    *,
+    approved_domains: list[str] | None = None,
+    respect_robots: bool = True,
+    user_agent: str | None = None,
+    resolve_dns: bool = True,
+    max_redirects: int = MAX_REDIRECTS,
+    max_bytes: int | None = None,
+) -> tuple[httpx.Response, str]:
+    """Fetch a URL while manually following up to max_redirects SSRF-validated redirects.
+
+    Every hop (including the initial URL) is validated with `validate_safe_url()` and
+    checked against `robots.txt` when enabled. Preserves trailing slashes on the wire
+    so WordPress/CMS 301 canonical redirects resolve without looping.
+    """
+    settings = get_settings()
+    ua = user_agent or settings.worker_user_agent
+    robots_cache: dict[str, tuple[int, str]] = {}
+
+    current_url, _ = urldefrag(url.strip())
+    for hop in range(max_redirects + 1):
+        # Enforce full SSRF, scheme, private-IP, DNS, and domain allowlist rules.
+        validate_safe_url(
+            current_url,
+            approved_domains=approved_domains,
+            resolve_dns=resolve_dns,
+        )
+
+        if respect_robots and settings.worker_respect_robots_txt:
+            r_url = robots_txt_url_for(current_url)
+            if r_url not in robots_cache:
+                try:
+                    rr = client.get(r_url)
+                    robots_cache[r_url] = (rr.status_code, rr.text if rr.status_code == 200 else "")
+                except httpx.HTTPError:
+                    robots_cache[r_url] = (0, "")
+            rc, rtxt = robots_cache[r_url]
+            if rc == 200 and not can_fetch_from_robots_txt(rtxt, current_url, ua):
+                raise RobotsBlockedError(f"Disallowed by robots.txt policy: {current_url}")
+
+        resp = client.get(current_url)
+        if resp.status_code not in _REDIRECT_STATUS_CODES:
+            if max_bytes is not None and len(resp.content) > max_bytes:
+                raise UnsafeURLError(
+                    f"Response body exceeded maximum allowed size ({max_bytes} bytes)."
+                )
+            return resp, current_url
+
+        if hop >= max_redirects:
+            raise UnsafeURLError(f"Too many redirects (maximum {max_redirects} allowed).")
+
+        location = (resp.headers.get("location") or "").strip()
+        if not location:
+            raise UnsafeURLError(
+                f"Redirect response (HTTP {resp.status_code}) is missing a Location header."
+            )
+
+        next_url, _ = urldefrag(urljoin(current_url, location))
+        if not next_url:
+            raise UnsafeURLError("Redirect Location header could not be resolved.")
+        current_url = next_url
+
+    raise UnsafeURLError(f"Too many redirects (maximum {max_redirects} allowed).")
 
 
 def _fetch_linked_pdfs(
@@ -109,17 +183,19 @@ def _fetch_linked_pdfs(
     ) as client:
         for pdf_url in candidates:
             try:
-                safe_pdf_url = validate_safe_url(
-                    pdf_url, approved_domains=approved_domains, resolve_dns=True
+                resp, final_pdf_url = fetch_url_with_safe_redirects(
+                    client,
+                    pdf_url,
+                    approved_domains=approved_domains,
+                    respect_robots=respect_robots,
+                    user_agent=settings.worker_user_agent,
+                    resolve_dns=True,
+                    max_bytes=MAX_PDF_BYTES,
                 )
-                if respect_robots and settings.worker_respect_robots_txt:
-                    rr = client.get(robots_txt_url_for(safe_pdf_url))
-                    if rr.status_code == 200 and not can_fetch_from_robots_txt(
-                        rr.text, safe_pdf_url, settings.worker_user_agent
-                    ):
-                        continue
-                resp = client.get(safe_pdf_url)
-                if resp.status_code != 200 or len(resp.content) > MAX_PDF_BYTES:
+                safe_pdf_url = validate_safe_url(
+                    final_pdf_url, approved_domains=approved_domains, resolve_dns=False
+                )
+                if resp.status_code != 200:
                     continue
                 if "pdf" not in resp.headers.get("content-type", "").lower() and not safe_pdf_url.lower().endswith(".pdf"):
                     continue
@@ -491,43 +567,28 @@ def run_source_check(db: Session, source: SourceRegistry) -> SourceCheck:
         return check
 
     try:
-        approved_domains = source.monitoring_config.get("approved_domains")
-        safe_url = validate_safe_url(
-            source.source_url,
-            approved_domains=approved_domains if isinstance(approved_domains, list) else None,
-            resolve_dns=True,
-        )
+        raw_allow = source.monitoring_config.get("approved_domains")
+        approved_domains = raw_allow if isinstance(raw_allow, list) else None
 
         with httpx.Client(
             timeout=settings.worker_request_timeout_seconds,
             headers={"User-Agent": settings.worker_user_agent},
             follow_redirects=False,
         ) as client:
-            if source.respects_robots_txt and settings.worker_respect_robots_txt:
-                robots_url = robots_txt_url_for(safe_url)
-                try:
-                    robots_resp = client.get(robots_url)
-                    if robots_resp.status_code == 200 and not can_fetch_from_robots_txt(
-                        robots_resp.text, safe_url, settings.worker_user_agent
-                    ):
-                        check.status = SourceCheckStatus.BLOCKED_BY_ROBOTS.value
-                        check.completed_at = utcnow()
-                        check.error_message = "Disallowed by robots.txt policy."
-                        source.last_checked_at = utcnow()
-                        _log(
-                            db,
-                            module_name="monitoring",
-                            level=LogLevel.WARNING.value,
-                            event_type="blocked_by_robots",
-                            message=f"robots.txt disallowed {safe_url}",
-                            source_id=source.id,
-                        )
-                        db.commit()
-                        return check
-                except httpx.HTTPError:
-                    pass  # If robots.txt is unreachable, continue conservatively.
-
-            resp = client.get(safe_url)
+            resp, final_url = fetch_url_with_safe_redirects(
+                client,
+                source.source_url,
+                approved_domains=approved_domains,
+                respect_robots=source.respects_robots_txt,
+                user_agent=settings.worker_user_agent,
+                resolve_dns=True,
+                max_bytes=MAX_PDF_BYTES,
+            )
+            safe_url = validate_safe_url(
+                final_url,
+                approved_domains=approved_domains,
+                resolve_dns=False,
+            )
             check.http_status = resp.status_code
             resp.raise_for_status()
             ctype = resp.headers.get("content-type", "text/html")
@@ -571,6 +632,21 @@ def run_source_check(db: Session, source: SourceRegistry) -> SourceCheck:
             db.commit()
             return check
 
+    except RobotsBlockedError as exc:
+        check.status = SourceCheckStatus.BLOCKED_BY_ROBOTS.value
+        check.completed_at = utcnow()
+        check.error_message = "Disallowed by robots.txt policy."
+        source.last_checked_at = utcnow()
+        _log(
+            db,
+            module_name="monitoring",
+            level=LogLevel.WARNING.value,
+            event_type="blocked_by_robots",
+            message=str(exc),
+            source_id=source.id,
+        )
+        db.commit()
+        return check
     except UnsafeURLError as exc:
         check.status = SourceCheckStatus.FAILED.value
         check.error_message = f"Security policy blocked URL: {exc}"
