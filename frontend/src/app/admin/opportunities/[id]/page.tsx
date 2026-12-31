@@ -11,7 +11,7 @@ import {
   type AdminOpportunityDetailResponse,
   type AdminUser,
 } from "@/lib/admin-api";
-import { formatDate, formatDateTime, formatFundingAmount } from "@/lib/format";
+import { formatDate, formatDateTime, formatFundingAmount, formatOpportunityType } from "@/lib/format";
 
 export default function AdminOpportunityReviewPage() {
   const params = useParams<{ id: string }>();
@@ -119,10 +119,16 @@ function OpportunityReviewContent({
           </div>
         </div>
 
-        <dl className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 text-sm sm:grid-cols-3">
+        <dl className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <dt className="text-xs text-slate-500">Opportunity Type</dt>
+            <dd className="font-medium text-navy-900">
+              {formatOpportunityType(opp.opportunity_type)}
+            </dd>
+          </div>
           <div>
             <dt className="text-xs text-slate-500">Funding Amount</dt>
-            <dd className="font-medium text-navy-900">
+            <dd className="font-medium text-navy-900 break-words">
               {formatFundingAmount(
                 opp.funding_amount_text,
                 opp.funding_amount_min,
@@ -143,6 +149,22 @@ function OpportunityReviewContent({
               {formatDateTime(opp.last_verified_at)}
             </dd>
           </div>
+          <div>
+            <dt className="text-xs text-slate-500">Financial Year</dt>
+            <dd className="font-medium text-navy-900">Not specified</dd>
+          </div>
+          <div className="sm:col-span-2 lg:col-span-3">
+            <dt className="text-xs text-slate-500">Eligible Applicants</dt>
+            <dd className="mt-0.5 whitespace-pre-line break-words text-sm text-navy-900">
+              {opp.eligible_applicants || "Not specified"}
+            </dd>
+          </div>
+          <div className="sm:col-span-2 lg:col-span-4">
+            <dt className="text-xs text-slate-500">Registration Requirements</dt>
+            <dd className="mt-0.5 whitespace-pre-line break-words text-sm text-navy-900">
+              {opp.registration_requirements || "Not specified"}
+            </dd>
+          </div>
         </dl>
 
         <div className="flex flex-wrap gap-3 border-t border-slate-100 pt-4 text-xs">
@@ -150,18 +172,18 @@ function OpportunityReviewContent({
             href={opp.original_source_url}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline"
+            className="inline-flex items-center gap-1 break-all font-semibold text-teal-700 hover:underline"
           >
-            Inspect Original Source <ExternalLink className="h-3.5 w-3.5" />
+            Inspect Original Source <ExternalLink className="h-3.5 w-3.5 shrink-0" />
           </a>
           {opp.official_application_url && (
             <a
               href={opp.official_application_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-navy-900 hover:underline"
+              className="inline-flex items-center gap-1 break-all font-semibold text-navy-900 hover:underline"
             >
-              Application URL <ExternalLink className="h-3.5 w-3.5" />
+              Application URL <ExternalLink className="h-3.5 w-3.5 shrink-0" />
             </a>
           )}
         </div>
