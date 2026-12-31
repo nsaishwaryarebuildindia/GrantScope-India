@@ -1,6 +1,6 @@
 """Add NGO email verification and notification preference columns.
 
-Revision ID: 0005_ngo_verification_and_preferences
+Revision ID: 0005_ngo_verify_prefs
 Revises: 0004_linkedin_integration
 Create Date: 2026-12-31
 """
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0005_ngo_verification_and_preferences"
+revision: str = "0005_ngo_verify_prefs"
 down_revision: str | None = "0004_linkedin_integration"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

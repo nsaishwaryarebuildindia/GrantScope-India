@@ -1,7 +1,7 @@
 """Add private NGO registration documents table.
 
 Revision ID: 0006_ngo_documents
-Revises: 0005_ngo_verification_and_preferences
+Revises: 0005_ngo_verify_prefs
 Create Date: 2026-12-31
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "0006_ngo_documents"
-down_revision: str | None = "0005_ngo_verification_and_preferences"
+down_revision: str | None = "0005_ngo_verify_prefs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
