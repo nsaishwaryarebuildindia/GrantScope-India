@@ -5,9 +5,16 @@ export const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/+$/, "") ||
   "http://localhost:3000";
 
+// Server-side (SSR) calls use server-only BACKEND_API_URL directly.
+// Browser calls use relative same-origin paths ("") routed via Next.js rewrites
+// so HttpOnly, Secure, SameSite=Lax cookies work reliably across Render domains.
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, "") ||
-  "http://localhost:8000";
+  typeof window === "undefined"
+    ? (process.env.BACKEND_API_URL?.trim() || "http://localhost:8000").replace(
+        /\/+$/,
+        ""
+      )
+    : "";
 
 export interface CategoryFallbackMeta {
   name: string;

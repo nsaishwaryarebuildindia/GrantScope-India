@@ -8,6 +8,7 @@ import {
   type AutomationOverview,
   type ExtractionJob,
 } from "@/lib/admin-api";
+import { API_BASE_URL } from "@/lib/constants";
 import { formatDateTime } from "@/lib/format";
 
 export default function AdminAutomationPage() {
@@ -43,10 +44,10 @@ function AutomationContent() {
       adminApi.automationOverview(),
       adminApi.automationJobs(),
       adminApi.automationLogs(),
-      fetch(
-        `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/admin/automation/scheduler/status`,
-        { credentials: "include", cache: "no-store" }
-      ).then((r) => (r.ok ? r.json() : null)),
+      fetch(`${API_BASE_URL}/api/v1/admin/automation/scheduler/status`, {
+        credentials: "include",
+        cache: "no-store",
+      }).then((r) => (r.ok ? r.json() : null)),
     ]).then(([ov, jb, lg, sched]) => {
       if (ov.data) setOverview(ov.data);
       if (jb.data) setJobs(jb.data);
@@ -64,9 +65,7 @@ function AutomationContent() {
     e.preventDefault();
     setIngesting(true);
     setIngestResult(null);
-    const res = await fetch(
-      `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/admin/automation/ingest-html`,
-      {
+    const res = await fetch(`${API_BASE_URL}/api/v1/admin/automation/ingest-html`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -124,7 +123,7 @@ function AutomationContent() {
             onClick={async () => {
               setSchedulerMsg(null);
               const r = await fetch(
-                `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/admin/automation/scheduler/run-due`,
+                `${API_BASE_URL}/api/v1/admin/automation/scheduler/run-due`,
                 { method: "POST", credentials: "include" }
               );
               const body = await r.json().catch(() => ({}));

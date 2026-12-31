@@ -4,6 +4,7 @@ import { useEffect, useState, FormEvent, useCallback } from "react";
 import { Plus } from "lucide-react";
 import { AdminShell } from "@/components/admin/AdminShell";
 import { adminApi, type AdminUser, type SourceRecord } from "@/lib/admin-api";
+import { API_BASE_URL } from "@/lib/constants";
 import { formatDateTime } from "@/lib/format";
 
 export default function AdminSourcesPage() {
@@ -218,7 +219,7 @@ function SourcesContent({ user }: { user: AdminUser }) {
                         type="button"
                         onClick={async () => {
                           await fetch(
-                            `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/admin/sources/${src.id}/run`,
+                            `${API_BASE_URL}/api/v1/admin/sources/${src.id}/run`,
                             { method: "POST", credentials: "include" }
                           );
                           await load();
@@ -239,7 +240,7 @@ function SourcesContent({ user }: { user: AdminUser }) {
                         onClick={async () => {
                           if (!window.confirm(`Delete source "${src.source_name}"?`)) return;
                           await fetch(
-                            `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/admin/sources/${src.id}`,
+                            `${API_BASE_URL}/api/v1/admin/sources/${src.id}`,
                             { method: "DELETE", credentials: "include" }
                           );
                           await load();
